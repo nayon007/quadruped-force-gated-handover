@@ -1,207 +1,151 @@
 <div align="center">
 
-# Bounded-Admittance Whole-Body Control with Force-Gated Object Handover for Quadruped Loco-Manipulation
+# Moving the force-gated handover controller to a Unitree B2 + Z1
 
-**Md Hafizur Rahman, Muhammad Faizan Mysorewala, Ramy Rashad, Sami El-Ferik**
+**Md Hafizur Rahman** · King Fahd University of Petroleum & Minerals (KFUPM)
 
-King Fahd University of Petroleum & Minerals (KFUPM) · University of Sharjah
-
-![status](https://img.shields.io/badge/paper-under%20review-orange)
-![venue](https://img.shields.io/badge/submitted%20to-Robotics%20and%20Autonomous%20Systems%20(Elsevier)-blue)
+![status](https://img.shields.io/badge/simulation-complete-brightgreen)
+![hardware](https://img.shields.io/badge/real%20robot-in%20progress-orange)
 ![stack](https://img.shields.io/badge/ROS%20Noetic-Gazebo%2011-lightgrey)
 
-<img src="media/demo.gif" width="680" alt="One complete pick-and-handover trial">
+<img src="media/b2z1/step1g_ba_handover.gif" width="680" alt="B2+Z1 pick and handover with a compliant arm">
 
-<sub>One complete trial in simulation, played at 6x speed. The robot picks up a bottle, walks to the receiver,
-holds the bottle out and lets go only when its wrist force shows that the receiver has taken it.</sub>
-
-</div>
-
-> **About this repository.** This is a project page for my master's research at KFUPM. It shows
-> the method, the videos and the main results. The paper is under review, so the source code, the
-> trial data and the manuscript are kept private for now. I will release them when the paper is
-> published.
->
-> **Follow-on work:** the branch [`b2-z1`](../../tree/b2-z1) shows the same controller moved to a
-> second robot, the **Unitree B2 quadruped with a Unitree Z1 arm**, as a step towards real hardware.
-
----
-
-## Video
-
-<div align="center">
-<a href="video/handover_supplementary_video.mp4">
-<img src="media/video_thumbnail.jpg" width="720" alt="Supplementary video: click to play">
-</a>
-
-**[▶ Watch the supplementary video (2 min 46 s)](video/handover_supplementary_video.mp4)**
+<sub>Unitree B2 + Z1 in simulation, running the full task with MPC, whole-body control and bounded admittance on
+the Z1: lie down → stand → pick (wrist rolled 90°) → search turn → walk to the receiver → hold out →
+force-gated release → retreat.</sub>
 
 </div>
 
-| Time | Chapter |
-|---|---|
-| 0:00 | Introduction and the problem |
-| 0:18 | Framework |
-| 0:29 | One complete handover |
-| 1:00 | Perception |
-| 1:10 | Study 1: bounded admittance on vs off |
-| 1:36 | Study 2: weak receiver |
-| 1:50 | Study 2: no receiver |
-| 2:03 | Study 3: 1.2 kg payload |
-| 2:22 | Results |
-| 2:37 | Limitations |
+> **About this branch.** The [`main` branch](../../tree/main) describes the method from my paper
+> (under review), tested on a simulated Unitree Aliengo with a Kinova JACO2 arm. This branch shows
+> the follow-on work: moving the same controller to the **Unitree B2 quadruped and Unitree Z1 arm**
+> in our lab, as the step before real-hardware tests. The code is private until the paper is
+> published; this page shows the method, the videos and the results.
 
 ---
 
-## The problem
+## Videos
 
-When a robot hands an object to a person, it should let go only **after the person has taken the
-weight**. If it lets go too early, the object falls. If it never lets go, the person has to pull
-it out of the gripper.
-
-On a legged robot with an arm this is harder than on a fixed arm:
-
-- The load change at the hand travels through the **floating base** down to the feet, so the
-  whole body feels it.
-- The **compliance** that keeps the robot balanced also changes the wrist force, and that wrist
-  force is the signal that should trigger the release.
-
-So the balance controller and the release decision cannot be designed separately. This work
-designs them together.
-
-## What the robot does
-
-<p align="center"><img src="media/key_moments.jpg" width="100%" alt="Six key moments of one trial"></p>
-
-1. **Stands up** from lying down.
-2. **Finds and picks the bottle.** The wrist camera locates the bottle, and the arm grasps and lifts it (a, b).
-3. **Finds the receiver and the table.** The head camera locates the receiver's hand and the table's front edge.
-4. **Walks to the receiver.** It turns and steps to a stance that keeps its body a safe distance from
-   the table, which stands in for the person, while the hand can still reach the delivery point (c).
-5. **Holds the bottle out** in the receiver's grasp zone and waits (d).
-6. **Releases on force.** When the receiver closes and takes the load, the wrist unloads, the
-   release gate confirms the transfer and the gripper opens (e).
-7. **Retreats** and returns the arm to where it started (f).
-
-If nobody takes the bottle within a time limit, the robot puts it back on the table instead of
-dropping it in the air. **The robot and the receiver do not exchange any messages.** The robot
-learns that the receiver has taken the bottle only from the force it feels at its wrist.
-
-## Method
-
-<p align="center"><img src="media/framework.png" width="100%" alt="Framework block diagram"></p>
-
-The system is one ROS control stack with five parts:
-
-| Part | What it does |
-|---|---|
-| **Perception** | The wrist RGB-D camera finds the bottle. The head RGB-D camera finds the receiver's hand (YOLOv8 segmentation with a colour fallback) and measures the table edge from depth. |
-| **Task supervisor** | Two state machines (below) run the pick and the handover. They choose where the robot should stand from the table gap and the arm's reach, and they enforce time limits so the robot never waits forever. |
-| **Centroidal model predictive control (MPC)** | Plans the motion of the base, legs and arm together at 100 Hz over a 1 s horizon (OCS2), standing still or stepping in a trot. |
-| **Whole-body control (WBC)** | A hierarchical quadratic program turns the plan into joint torques at 1 kHz. A Cartesian impedance law drives the arm, and a **bounded admittance** layer lets the arm and the base give way to an outside pull, but only within set limits. |
-| **Force-gated release** | Watches the filtered wrist force while the robot holds the object out. When the wrist unloads in the direction of the receiver's pull and stays unloaded for a set time, it opens the gripper. |
-
-**Why bounded admittance?** A stiff arm resists the receiver's pull, so the receiver cannot take
-the weight and the wrist force barely changes. A fully soft arm would make the whole robot sway.
-Bounded admittance sits between them: the arm and base yield to the receiver, so the load moves
-to the receiver's hand and the wrist sees a clear unloading signal, but the yield is capped so
-the robot stays balanced.
-
-<p align="center"><img src="media/fsm.png" width="100%" alt="Pick and handover state machines"></p>
-
-### What the robot senses during a handover
-
-The video and the logged signals of one trial, frame by frame. While the robot holds the bottle
-out, the wrist unloading signal stays flat. When the receiver closes and takes the weight, the
-signal rises past the threshold, the gripper opens and the bottle stays in the receiver's hand.
-
-<p align="center"><img src="media/handover_signals.gif" width="100%" alt="Video synchronised with the wrist unloading signal"></p>
-
-## Evaluation
-
-All experiments run in **Gazebo 11 / ROS Noetic** on a simulated **Unitree Aliengo** quadruped with a
-**Kinova JACO2** arm. The receiver is a scripted robotic hand that stands in for a person's hand:
-it reacts only to what a person would see (the bottle settling in its grasp zone).
-
-**47 trials in three controlled studies**, each changing one factor and keeping everything else fixed:
-
-| Study | Question | What changes |
+| | Video | What it shows |
 |---|---|---|
-| **S1** | Does the compliance layer matter? Does adding finger effort to the release rule help? | Bounded admittance on / off × two release rules |
-| **S2** | Does the gate release only when the receiver really takes the load? | Receiver: normal, delayed, weak, absent |
-| **S3** | What limits the mass the robot can hand over, and why? | Payload from 0.5 to 1.5 kg |
+| ▶ | [**Handover, compliant arm**](video/b2z1/b2z1_handover_compliant_arm.mp4) (2:07) | The full pick and handover on B2+Z1 with bounded admittance on the Z1. The body absorbs the receiver's pull. |
+| ▶ | [**Handover, stiff arm**](video/b2z1/b2z1_handover_stiff_arm.mp4) (1:57) | The same task and scene with a stiff arm, for comparison. |
+| ▶ | [**Stand, reach, walk, turn**](video/b2z1/b2z1_stand_reach_walk_turn.mp4) (1:21) | The basic test sequence every controller change had to pass first. |
 
-Every trial runs unattended in a fresh simulation and records a video, the settings and the key
-signals. The outcome of a trial is read from where the bottle actually went, not from the
-controller's own flags.
+All videos are screen recordings of Gazebo. The text bar at the top shows the simulated time,
+the current task stage and the gait.
 
-## Main results
+## Why move to a new robot
 
-- **Bounded admittance is what makes the handover work.** With it, **all 10 handovers transferred
-  the load**. With it bypassed and everything else the same, **none did**: the stiff arm kept the
-  closing receiver from taking the weight.
-- **The release gate needs a filtered wrist force.** With the filter, the gate released only after
-  the receiver had closed (except once, after the bottle had already slipped). It correctly
-  **withheld the release** from a weak receiver that closed without taking the load, and from an
-  absent receiver.
-- **Compliance has a cost.** The same compliance let the bottle slip in the grasp during the carry
-  in 11 of 21 attempts. Stiffening the arm during the carry and softening it only for the hold is
-  the next step.
-- **Balance was never the limit.** Grasp retention, the receiver's hold and arm sag set the payload
-  limit, not the robot's balance.
+The paper's results are all from simulation on a robot we do not have. To test with people, the
+controller has to run on the robot we own. The B2+Z1 is very different from the paper's robot:
+
+| | Paper robot | Lab robot |
+|---|---|---|
+| Quadruped | Unitree Aliengo | Unitree **B2** (74.4 kg with the arm) |
+| Arm | Kinova JACO2, 3-finger hand | Unitree **Z1**, single-jaw gripper |
+| Wrist force/torque sensor | yes | **no** (the force must be estimated from joint torques) |
+
+A heavier robot, a smaller arm with a different reach, and a gripper with one moving jaw meant
+that the scene, the grasp, the gains and parts of the controller all had to change.
+
+## How I approached it: one step at a time
+
+I split the work into small sub-steps. Each sub-step has a numeric **pass limit**, and a change
+is accepted only when every earlier sub-step still passes. Every run is recorded (video, key
+frames, plots, terminal output), including the failed ones.
+
+| Sub-step | What happens | Pass limit | Result |
+|---|---|---|---|
+| Stand-up | joint-PD stand-up from lying, no MPC | height 0.56 ± 0.02 m, tilt < 1.1° | 0.554 m, 0.07° |
+| Stand | MPC + whole-body control take over | height ± 0.02 m within 5 s, tilt < 2.9° | 0.553 m, 0.4° |
+| Hold | stand still for 10 s, arm at home | drift < 2 cm, tilt < 1.15° | 0.6–0.7 cm, 0.33° |
+| Reach | gripper ± 10 cm forward / left / right / down, body still | gripper error < 3 cm after 5 s | 0.1–0.4 cm |
+| Walk | trot 1 m at 0.25 m/s while carrying the arm | ≥ 0.9 m, tilt < 5.2° | 1.01 m, 1.4–1.7° |
+| Turn | 90° on the spot | yaw error < 0.1 rad | 0.002 rad |
+| Compliance | 20 N push on the Z1 wrist, standing and walking | stays up, arm yields and returns | ✅ |
+| **Handover** | **the paper's full pick and handover** | **receiver holds the bottle at the end** | ✅ |
+
+<p align="center"><img src="media/b2z1/step1_final.gif" width="640" alt="Stand, reach, walk and turn"><br>
+<sub>The basic sequence: lie → joint-PD stand-up → MPC + whole-body control take over → hold → four arm reaches → walk 1 m → turn 90°.</sub></p>
+
+<p align="center"><img src="media/b2z1/step1_final_sheet.png" width="100%" alt="Twelve frames of the basic sequence"></p>
+
+The first recorded attempt, before any of the fixes, for comparison:
+
+<p align="center"><img src="media/b2z1/step1_first_fail.gif" width="480" alt="First attempt: the robot falls"></p>
+
+Getting from that first attempt to the final result took **131 recorded runs**. I documented
+**58 distinct failures**, each with its cause and fix. Some examples:
+
+- The B2 is about three times heavier than the paper's robot, so the base admittance gains had to be scaled with the mass ratio.
+- During walking, the base admittance pulled the body towards the final target and fought the MPC's plan (10.6° tilt). The fix is a **walking-aware** admittance: while a step is planned, the base follows the MPC plan and only the arm stays compliant.
+- The Z1's single jaw cannot wrap around a bottle like the JACO2's three fingers. The arm now **rolls its wrist 90°** so the jaws close sideways around the bottle's centre of mass.
+- The Z1's wrist joint limit keeps the gripper level only above a certain height, so the table, the bottle position and the body height were re-derived for this robot.
+
+## Compliance on the Z1
+
+The same 20 N push on the Z1 wrist for 2 s, with three controllers. With bounded admittance the
+gripper yields about three times more than with the stiff controller and returns once the push
+ends, while the robot stays balanced.
+
+<p align="center"><img src="media/b2z1/push_compare.png" width="85%" alt="Gripper displacement under the same push"></p>
+
+## The handover on B2 + Z1
+
+The paper's pick and handover logic runs unchanged. Everything specific to the robot goes through
+a separate **robot profile**, so the paper's experiments still reproduce on the original robot.
+
+| Delivery: waiting for the receiver | What the head camera sees |
+|---|---|
+| <img src="media/b2z1/step1g_ba_wait_receiver.png" width="420"> | <img src="media/b2z1/step1g_ba_head_camera.png" width="320"> |
+
+**Compliant arm vs stiff arm, same task and scene:**
+
+| | **Bounded admittance on the Z1** | Stiff arm |
+|---|---|---|
+| Outcome | ✅ transferred | ✅ transferred |
+| Largest body tilt in the whole trial | **2.0°** | 12.7° |
+| Peak wrist force while the receiver takes the bottle | **26.7 N** | 39.2 N |
+| Base motion while the receiver pulls | **0.9 cm** | 2.0 cm |
+| Receiver closes → robot releases | **3.0 s** | 6.5 s |
+| Signal-to-noise of the unloading signal | **56** | 5.4 |
+| Peak arm torque / Z1 rating | 0.89 | 1.00 (saturated) |
+
+With the compliant arm, the receiver's pull is taken up by the arm and the base together: the body
+barely tilts, the wrist force stays lower, and the release gate sees a much cleaner unloading
+signal, so it releases about twice as fast. This is the behaviour the paper's controller is
+designed to give, now on the B2+Z1.
 
 <table>
 <tr>
-<td width="50%"><img src="media/ba_off_withheld.gif" alt="Bounded admittance off"><br><sub><b>S1, bounded admittance off.</b> The receiver closes, but the stiff arm keeps the load. The force evidence stays below the threshold and the gate correctly does not release.</sub></td>
-<td width="50%"><img src="media/weak_receiver.gif" alt="Weak receiver"><br><sub><b>S2, weak receiver.</b> The hand closes only a quarter of the way and does not take the load. The release is withheld.</sub></td>
-</tr>
-<tr>
-<td width="50%"><img src="media/payload_1p2kg.gif" alt="1.2 kg payload"><br><sub><b>S3, 1.2 kg.</b> The arm sags and the bottle stops out of the receiver's reach, so the receiver never closes and the robot returns the bottle to the table.</sub></td>
-<td width="50%"><img src="media/no_receiver.gif" alt="No receiver"><br><sub><b>No receiver.</b> No release during the waiting time. The bottle is placed back on the table and the arm lifts clear.</sub></td>
+<td width="50%"><img src="media/b2z1/step1g_ba_handover.gif" alt="Compliant arm"><br><sub><b>Compliant arm</b> (bounded admittance).</sub></td>
+<td width="50%"><img src="media/b2z1/step1g_stiff_handover.gif" alt="Stiff arm"><br><sub><b>Stiff arm.</b> Same task; the body tilts much more and the arm saturates its torque.</sub></td>
 </tr>
 </table>
 
-## Contributions
+## Towards the real robot
 
-1. **A pick-and-handover framework for a quadruped manipulator** that combines camera perception,
-   supervisory state machines, centroidal MPC, whole-body control with bounded admittance, and a
-   force-gated release in one control stack.
-2. **A force-gated release for legged handover**, and a test of when its force evidence can be
-   trusted, with and without a receiver.
-3. **Three controlled studies**, each changing one factor: the controller's compliance and release
-   rule, the receiver's behaviour, and the payload.
-4. **An explanation of why the system fails where it fails**, based on signals the controller does
-   not write itself (where the bottle went relative to both hands, the planned stance and the
-   hand's position error).
+| Step | What | Status |
+|---|---|---|
+| 1 | B2+Z1 in simulation: stand, walk, compliance, full handover | ✅ complete |
+| – | Laptop ↔ robot network; reading the robot's joints, IMU and battery at 500 Hz | ✅ done on our robot |
+| 2 | Z1 alone on a bench: torque control, compliance, release from an estimated wrist force | next |
+| 3 | Z1 mounted on the real B2 | planned |
+| 4 | Full MPC + whole-body control on the real B2 | planned |
 
-## Limitations
+What still has to be built before the first real test:
 
-- All results are from simulation. Sensor noise, actuator dynamics and state estimation on a real
-  robot will differ.
-- The receiver is a scripted robotic hand, not a person. A person's timing and forces vary much more.
-- Trial counts are small (five per condition in S1 and S2, three per mass in S3).
-- The three-finger top grasp of a smooth bottle often lost it during the carry when the arm was compliant.
-
-## What came next
-
-The controller is being moved to the robots in our lab, a **Unitree B2 quadruped with a Unitree Z1
-arm**. The same pick and handover now runs on the B2+Z1 in simulation with the compliant arm.
-Videos and the step-by-step validation are on the [**`b2-z1` branch**](../../tree/b2-z1).
+- **State estimation.** In simulation the controller reads the true robot state. A leg-kinematics + IMU estimator is needed.
+- **Hardware interface** for the B2 and the Z1 in one control loop.
+- **Force without a sensor.** Our Z1 has no wrist force/torque sensor, so the release gate has to use a wrench estimated from the arm's joint torques, together with the gripper effort.
+- **Realistic actuators in simulation** (motor limits, delays, noise) to reduce the sim-to-real gap.
 
 ## Tools
 
-ROS Noetic · Gazebo 11 · OCS2 (centroidal MPC) · hierarchical QP whole-body control · YOLOv8 · Python and C++
-
-## Citation
-
-The citation will be added here when the paper is published.
-
-## Acknowledgement
-
-Supported by King Fahd University of Petroleum and Minerals through the Interdisciplinary Research
-Center for Smart Mobility and Logistics under Grant INML2627.
+ROS Noetic · Gazebo 11 · OCS2 (centroidal MPC) · hierarchical QP whole-body control · Unitree SDK2 · Python and C++
 
 ---
 
-<sub>© 2026 the authors. All rights reserved. The videos and figures on this page come from a manuscript
-under review. Please do not reuse them before publication.</sub>
+<sub>© 2026 Md Hafizur Rahman. All rights reserved. The method shown here belongs to a manuscript under review.
+Please do not reuse the videos and figures before publication.</sub>
